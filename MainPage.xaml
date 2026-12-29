@@ -6,15 +6,15 @@
     RequestedTheme="Light">
     <Grid Background="{StaticResource HueCanvasBrush}">
         <ScrollViewer
-            x:Name="MainScrollViewer"
-            Background="{StaticResource HueCanvasBrush}"
-            HorizontalScrollBarVisibility="Auto"
-            HorizontalScrollMode="Enabled">
-            <Border
-                HorizontalAlignment="Center"
-                Padding="38,26"
-                Width="687">
-                <StackPanel Width="611" Spacing="20">
+                    x:Name="MainScrollViewer"
+                    Background="{StaticResource HueCanvasBrush}"
+                    HorizontalScrollBarVisibility="Auto"
+                    HorizontalScrollMode="Enabled">
+                    <Border
+                        HorizontalAlignment="Center"
+                        Padding="38,26"
+                        Width="687">
+                        <StackPanel Width="611" Spacing="20">
                     <Grid ColumnSpacing="18">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -154,8 +154,8 @@
                             HorizontalAlignment="Stretch"
                             Spacing="14" />
                     </ContentControl>
-                </StackPanel>
-            </Border>
+                        </StackPanel>
+                    </Border>
         </ScrollViewer>
 
         <tb:TaskbarIcon

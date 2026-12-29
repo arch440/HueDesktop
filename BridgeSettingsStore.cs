@@ -54,6 +54,33 @@ internal sealed class BridgeSettingsStore
         return null;
     }
 
+    public (byte Red, byte Green, byte Blue)? LoadLastRgb()
+    {
+        string? value = ReadSettings().LastRgb;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        string[] components = value.Split(',');
+        if (components.Length != 3
+            || !byte.TryParse(components[0], out byte red)
+            || !byte.TryParse(components[1], out byte green)
+            || !byte.TryParse(components[2], out byte blue))
+        {
+            return null;
+        }
+
+        return (red, green, blue);
+    }
+
+    public void SaveLastRgb(byte red, byte green, byte blue)
+    {
+        var settings = ReadSettings();
+        settings.LastRgb = $"{red},{green},{blue}";
+        WriteSettings(settings);
+    }
+
     public void SaveWindowSize(int width, int height)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
@@ -107,7 +134,8 @@ internal sealed class BridgeSettingsStore
         if (settings.BridgeIp is null &&
             settings.TrustedCertificates.Count == 0 &&
             settings.WindowWidth is null &&
-            settings.WindowHeight is null)
+            settings.WindowHeight is null &&
+            settings.LastRgb is null)
         {
             if (File.Exists(_settingsPath))
             {
@@ -145,6 +173,7 @@ internal sealed class BridgeSettingsStore
         public Dictionary<string, string> TrustedCertificates { get; set; } = new();
         public int? WindowWidth { get; set; }
         public int? WindowHeight { get; set; }
+        public string? LastRgb { get; set; }
     }
 }
 

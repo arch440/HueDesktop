@@ -7,6 +7,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Windows.Input;
+using System.Diagnostics;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -40,6 +41,8 @@ public sealed partial class MainPage : Page
     private readonly Dictionary<string, LampControlElements> _lampControls = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, RoomControlElements> _roomControls = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherQueueTimer _bridgeRefreshTimer;
+    private RGBController? _rgbController;
+    private TextBlock? _pcLedStatusTextBlock;
     private System.Drawing.Icon? _customTrayIcon;
     private HueBridgeClient? _bridgeClient;
     private string? _homeGroupedLightId;
@@ -90,7 +93,271 @@ public sealed partial class MainPage : Page
     {
         Loaded -= MainPage_Loaded;
         LoadCustomTrayIcon();
+        ProbeBoardAccentController();
+        ProbePawnIO();
         await LoadSavedConnectionAsync();
+    }
+
+    private void ProbePawnIO()
+    {
+        bool memoryAvailable = _rgbController?.IsMemoryRgbAvailable == true;
+        bool pawnIoInstalled = _rgbController?.IsPawnIOInstalled == true;
+
+        if (_pcLedStatusTextBlock is not null)
+        {
+            _pcLedStatusTextBlock.Text = !pawnIoInstalled
+            ? (_rgbController?.MemoryRgbDiagnostic ?? "PawnIO was not checked.")
+            : memoryAvailable
+                ? ""
+                : "HyperX memory RGB will request elevated access when a swatch is applied.";
+        }
+    }
+
+    private void AddPcLedRoom()
+    {
+        if (_rgbController is null || !_rgbController.IsBoardAccentConnected)
+        {
+            return;
+        }
+
+        var roomContent = new StackPanel { Spacing = 12 };
+        var roomHeader = new Grid { ColumnSpacing = 12 };
+        roomHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        roomHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        roomHeader.Children.Add(new TextBlock
+        {
+            Text = "PC LED",
+            FontSize = 20,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var powerToggle = new ToggleSwitch
+        {
+            OnContent = "On",
+            OffContent = "Off",
+            IsOn = true,
+            MinWidth = 90,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetName(powerToggle, "PC LED power");
+        powerToggle.Toggled += PcLedPowerToggle_Toggled;
+        Grid.SetColumn(powerToggle, 1);
+        roomHeader.Children.Add(powerToggle);
+        roomContent.Children.Add(roomHeader);
+
+        var swatches = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8
+        };
+
+        (string Name, string Hex)[] colors =
+        [
+            ("Red", "#FFFF0000"),
+            ("Yellow", "#FFFFFF00"),
+            ("Green", "#FF00FF00"),
+            ("Cyan", "#FF00FFFF"),
+            ("Blue", "#FF0000FF"),
+            ("Magenta", "#FFFF00FF"),
+            ("White", "#FFFFFFFF")
+        ];
+
+        foreach (var (name, hex) in colors)
+        {
+            var swatch = new Button
+            {
+                Background = new SolidColorBrush(ParseArgbColor(hex)),
+                BorderBrush = GetThemeBrush("HueBorderBrush"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Tag = hex,
+                Width = 48,
+                Height = 48
+            };
+            AutomationProperties.SetName(swatch, name);
+            swatch.Click += BoardAccentSwatch_Click;
+            swatches.Children.Add(swatch);
+        }
+
+        roomContent.Children.Add(new ScrollViewer
+        {
+            Content = swatches,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Enabled,
+            VerticalScrollMode = ScrollMode.Disabled
+        });
+
+        _pcLedStatusTextBlock = new TextBlock
+        {
+            Foreground = GetThemeBrush("HueMutedTextBrush"),
+            TextWrapping = TextWrapping.Wrap
+        };
+        roomContent.Children.Add(_pcLedStatusTextBlock);
+
+        RoomsPanel.Children.Add(new Border
+        {
+            Background = GetThemeBrush("HueCardBrush"),
+            BorderBrush = GetThemeBrush("HueBorderBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(16),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(18),
+            Child = roomContent
+        });
+    }
+
+    private async void PcLedPowerToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleSwitch toggle)
+        {
+            return;
+        }
+
+        if (toggle.IsOn)
+        {
+            var savedRgb = _settingsStore.LoadLastRgb() ?? (255, 255, 255);
+            await ApplyPcLedRgbAsync(savedRgb.Red, savedRgb.Green, savedRgb.Blue);
+            return;
+        }
+
+        await ApplyPcLedRgbAsync(0, 0, 0);
+    }
+
+    private static Color ParseArgbColor(string value)
+    {
+        if (TryParseArgb(value, out byte red, out byte green, out byte blue))
+        {
+            return Color.FromArgb(255, red, green, blue);
+        }
+
+        return Color.FromArgb(255, 0, 0, 0);
+    }
+
+    private void ProbeBoardAccentController()
+    {
+        try
+        {
+            _rgbController = new RGBController();
+            if (!_rgbController.IsBoardAccentConnected)
+            {
+                _rgbController.Dispose();
+                _rgbController = null;
+                return;
+            }
+
+            _rgbController.SetBoardAccent(0, 0, 0);
+            if (_pcLedStatusTextBlock is not null)
+            {
+                _pcLedStatusTextBlock.Text = "Board Accent HID interface addressed successfully.";
+            }
+        }
+        catch (Exception exception)
+        {
+            _rgbController?.Dispose();
+            _rgbController = null;
+            if (_pcLedStatusTextBlock is not null)
+            {
+                _pcLedStatusTextBlock.Text = $"Board Accent test unavailable: {exception.Message}";
+            }
+        }
+    }
+
+    private async void BoardAccentSwatch_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag }
+            || !TryParseArgb(tag, out byte red, out byte green, out byte blue))
+        {
+            if (_pcLedStatusTextBlock is not null)
+            {
+                _pcLedStatusTextBlock.Text = "The selected Board Accent color is invalid.";
+            }
+            return;
+        }
+
+        if (_rgbController is null || !_rgbController.IsBoardAccentConnected)
+        {
+            if (_pcLedStatusTextBlock is not null)
+            {
+                _pcLedStatusTextBlock.Text = "Board Accent HID interface is unavailable.";
+            }
+            return;
+        }
+
+        _settingsStore.SaveLastRgb(red, green, blue);
+
+        await ApplyPcLedRgbAsync(red, green, blue);
+    }
+
+    private async Task ApplyPcLedRgbAsync(byte red, byte green, byte blue)
+    {
+        if (_rgbController is null || !_rgbController.IsBoardAccentConnected)
+        {
+            if (_pcLedStatusTextBlock is not null)
+            {
+                _pcLedStatusTextBlock.Text = "Board Accent HID interface is unavailable.";
+            }
+            return;
+        }
+
+        try
+        {
+            _rgbController.SetBoardAccent(red, green, blue);
+
+            if (_rgbController.IsMemoryRgbAvailable)
+            {
+                _rgbController.SetMemoryRgb(red, green, blue);
+                if (_pcLedStatusTextBlock is not null)
+                {
+                    _pcLedStatusTextBlock.Text =
+                        $"Board Accent and HyperX memory RGB set to RGB ({red}, {green}, {blue}).";
+                }
+                return;
+            }
+
+            if (_pcLedStatusTextBlock is not null)
+            {
+                _pcLedStatusTextBlock.Text =
+                    "Board Accent updated. Requesting elevated access for HyperX memory RGB...";
+            }
+
+            string result = await RGBController.SetMemoryRgbElevatedAsync(red, green, blue);
+            if (_pcLedStatusTextBlock is not null)
+            {
+                _pcLedStatusTextBlock.Text = result.StartsWith("OK", StringComparison.Ordinal)
+                    ? $"Board Accent and HyperX memory RGB set to RGB ({red}, {green}, {blue})."
+                    : $"Board Accent updated, but HyperX memory RGB failed: {result}";
+            }
+        }
+        catch (Exception exception)
+        {
+            if (_pcLedStatusTextBlock is not null)
+            {
+                _pcLedStatusTextBlock.Text = $"Board Accent update failed: {exception.Message}";
+            }
+        }
+    }
+
+    private static bool TryParseArgb(string value, out byte red, out byte green, out byte blue)
+    {
+        red = 0;
+        green = 0;
+        blue = 0;
+
+        if (value.Length != 9
+            || value[0] != '#'
+            || !int.TryParse(value.AsSpan(3, 2), System.Globalization.NumberStyles.HexNumber, null, out int redValue)
+            || !int.TryParse(value.AsSpan(5, 2), System.Globalization.NumberStyles.HexNumber, null, out int greenValue)
+            || !int.TryParse(value.AsSpan(7, 2), System.Globalization.NumberStyles.HexNumber, null, out int blueValue))
+        {
+            return false;
+        }
+
+        red = (byte)redValue;
+        green = (byte)greenValue;
+        blue = (byte)blueValue;
+        return true;
     }
 
     private void LoadCustomTrayIcon()
@@ -544,6 +811,7 @@ public sealed partial class MainPage : Page
         UpdateHomePowerToggle(data.GroupedLights);
         UpdateRoomControls(data.GroupedLights);
         _roomLayoutSignature = CreateRoomLayoutSignature(data);
+        AddPcLedRoom();
     }
 
     private async void SceneButton_Click(object sender, RoutedEventArgs e)

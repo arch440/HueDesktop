@@ -20,6 +20,10 @@ Hue Desktop is an unpackaged WinUI 3 application for controlling Philips Hue lig
 - Hide the window in the system tray instead of closing it, with a tray menu for reopening or exiting.
 - Remember the bridge IP and application key, as well as the window size.
 - Pin and confirm Hue Bridge HTTPS certificates.
+- Control a B550I AORUS PRO AX motherboard's Board Accent LEDs as a **PC LED** room-style card.
+- Apply the same rainbow-ordered binary RGB swatches to Board Accent LEDs and supported HyperX/Kingston Predator RGB memory.
+- Use a single on/off toggle for PC LED power; on restores the last selected color and off applies RGB `0,0,0`.
+- Remember the last selected PC LED RGB color in the local settings JSON.
 
 ## How it works
 
@@ -32,6 +36,8 @@ Hue Desktop is an unpackaged WinUI 3 application for controlling Philips Hue lig
 7. While the window is open, the app polls bridge state every 10 seconds. Polling stops while hidden in the system tray and resumes when the window is restored.
 
 Room headers control each room's shared `grouped_light` resource. The room on/off state is aggregated by the bridge (on when any light in the group is on), and the room brightness is the bridge-reported average of lights that are on. Use **Whole home** to control the bridge's shared `bridge_home` grouped light.
+
+The **PC LED** card follows the same room-card layout but does not use Hue Bridge resources. Its swatches use only 0/255 RGB channel values, ordered as red, yellow, green, cyan, blue, magenta, and white. Off applies `0,0,0` to the Board Accent LEDs and memory LEDs.
 
 ### Light controls
 
@@ -57,7 +63,7 @@ After a successful connection, the form collapses. Select **Change connection** 
 
 ### Saved connections
 
-- The bridge IP, window size, and accepted certificate fingerprints are stored under `%LOCALAPPDATA%\HueDesktop\connection.json`.
+- The bridge IP, window size, accepted certificate fingerprints, and last PC LED RGB color are stored under `%LOCALAPPDATA%\HueDesktop\connection.json`.
 - The application key is stored in Windows Credential Locker using the bridge IP as part of the credential.
 - The application key is not written to the settings JSON file.
 - A saved IP and key are loaded automatically at the next launch.
@@ -88,6 +94,7 @@ Trust is saved only for that bridge IP. A changed certificate causes another con
 - .NET 10 SDK
 - Windows App SDK 2.6.5
 - H.NotifyIcon.WinUI 2.4.1
+- PawnIO installed for HyperX/Kingston memory RGB control
 
 ## Build and run
 
