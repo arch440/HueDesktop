@@ -9,6 +9,7 @@ using System.Text.Json.Serialization;
 using System.Windows.Input;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
@@ -37,6 +38,7 @@ public sealed partial class MainPage : Page
 
     private readonly BridgeSettingsStore _settingsStore = new();
     private readonly Dictionary<string, LampControlElements> _lampControls = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RoomControlElements> _roomControls = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherQueueTimer _bridgeRefreshTimer;
     private System.Drawing.Icon? _customTrayIcon;
     private HueBridgeClient? _bridgeClient;
@@ -364,6 +366,7 @@ public sealed partial class MainPage : Page
     {
         RoomsPanel.Children.Clear();
         _lampControls.Clear();
+        _roomControls.Clear();
 
         foreach (var room in data.Rooms.OrderBy(
                      room => room.Metadata?.Name ?? "Unnamed room",
@@ -387,12 +390,23 @@ public sealed partial class MainPage : Page
             var roomHeader = new Grid { ColumnSpacing = 12 };
             roomHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             roomHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            roomHeader.Children.Add(new TextBlock
+            var roomTitle = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            roomTitle.Children.Add(new TextBlock
             {
                 Text = room.Metadata?.Name ?? "Unnamed room",
                 FontSize = 20,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
             });
+            roomHeader.Children.Add(roomTitle);
+            var roomGroupedLight = data.GroupedLights.FirstOrDefault(groupedLight =>
+                groupedLight.Owner is { } owner &&
+                string.Equals(owner.ResourceType, "room", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(owner.ResourceId, room.Id, StringComparison.OrdinalIgnoreCase));
             var lampCount = new TextBlock
             {
                 Text = roomLights.Count == 1 ? "1 light" : $"{roomLights.Count} lights",
@@ -400,8 +414,57 @@ public sealed partial class MainPage : Page
                 Foreground = GetThemeBrush("HueMutedTextBrush"),
                 VerticalAlignment = VerticalAlignment.Center
             };
-            Grid.SetColumn(lampCount, 1);
-            roomHeader.Children.Add(lampCount);
+            roomTitle.Children.Add(lampCount);
+            var roomBrightnessText = new TextBlock
+            {
+                Text = "N/A",
+                MinWidth = 38,
+                Foreground = GetThemeBrush("HueMutedTextBrush"),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var roomPowerToggle = new ToggleSwitch
+            {
+                OnContent = "On",
+                OffContent = "Off",
+                MinWidth = 90,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            AutomationProperties.SetName(roomPowerToggle, $"Power for {room.Metadata?.Name ?? "room"}");
+            var roomBrightnessSlider = new Slider
+            {
+                Minimum = 1,
+                Maximum = 100,
+                StepFrequency = 1,
+                MinWidth = 100,
+                MaxWidth = 140,
+                IsEnabled = false,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var roomControls = new RoomControlElements(
+                room.Id,
+                roomGroupedLight?.Id,
+                roomPowerToggle,
+                roomBrightnessSlider,
+                roomBrightnessText);
+            roomPowerToggle.Tag = roomControls;
+            roomPowerToggle.Toggled += RoomPowerToggle_Toggled;
+            roomBrightnessSlider.Tag = roomControls;
+            roomBrightnessSlider.ValueChanged += RoomBrightnessSlider_ValueChanged;
+            roomBrightnessSlider.PointerCaptureLost += RoomBrightnessSlider_PointerCaptureLost;
+            roomBrightnessSlider.KeyUp += RoomBrightnessSlider_KeyUp;
+
+            var roomHeaderControls = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            roomHeaderControls.Children.Add(roomPowerToggle);
+            roomHeaderControls.Children.Add(roomBrightnessSlider);
+            roomHeaderControls.Children.Add(roomBrightnessText);
+            Grid.SetColumn(roomHeaderControls, 1);
+            roomHeader.Children.Add(roomHeaderControls);
+            _roomControls[room.Id] = roomControls;
             roomContent.Children.Add(roomHeader);
 
             var roomScenes = data.Scenes
@@ -479,6 +542,7 @@ public sealed partial class MainPage : Page
         }
 
         UpdateHomePowerToggle(data.GroupedLights);
+        UpdateRoomControls(data.GroupedLights);
         _roomLayoutSignature = CreateRoomLayoutSignature(data);
     }
 
@@ -521,7 +585,7 @@ public sealed partial class MainPage : Page
                 UpdateLampControls(lights);
                 StatusTextBlock.Text = $"Activated scene '{scene.Name}'.";
                 AppendConnectivityReadWarning(bridgeClient);
-                await RefreshHomePowerStateAsync(bridgeClient);
+                await RefreshGroupedLightControlsAsync(bridgeClient);
             }
             catch (HttpRequestException exception)
             {
@@ -685,6 +749,7 @@ public sealed partial class MainPage : Page
             {
                 UpdateLampControls(data.Lights, preserveFocusedControls: true);
                 UpdateHomePowerToggle(data.GroupedLights);
+                UpdateRoomControls(data.GroupedLights, preserveFocusedControls: true);
             }
 
             AppendConnectivityReadWarning(bridgeClient);
@@ -761,6 +826,64 @@ public sealed partial class MainPage : Page
         SetHomePowerToggleState(homeState.IsOn, true);
     }
 
+    private void UpdateRoomControls(
+        IEnumerable<GroupedLightResource> groupedLights,
+        bool preserveFocusedControls = false)
+    {
+        var groupedLightsByRoom = new Dictionary<string, GroupedLightResource>(StringComparer.OrdinalIgnoreCase);
+        foreach (var groupedLight in groupedLights)
+        {
+            if (groupedLight.Owner is { ResourceId.Length: > 0 } owner &&
+                string.Equals(owner.ResourceType, "room", StringComparison.OrdinalIgnoreCase))
+            {
+                groupedLightsByRoom[owner.ResourceId] = groupedLight;
+            }
+        }
+
+        foreach (var controls in _roomControls.Values)
+        {
+            groupedLightsByRoom.TryGetValue(controls.RoomId, out var groupedLight);
+            controls.GroupedLightId = groupedLight?.Id;
+            controls.GroupedLight = groupedLight;
+            controls.IsUpdating = true;
+            try
+            {
+                if (!preserveFocusedControls || controls.PowerToggle.FocusState == FocusState.Unfocused)
+                {
+                    controls.PowerToggle.IsOn = groupedLight?.State?.IsOn ?? false;
+                }
+
+                if (groupedLight?.Dimming?.Brightness is double brightness &&
+                    (!preserveFocusedControls || controls.BrightnessSlider.FocusState == FocusState.Unfocused))
+                {
+                    var currentBrightness = Math.Clamp((int)Math.Round(brightness), 1, 100);
+                    controls.BrightnessSlider.Value = currentBrightness;
+                    controls.BrightnessText.Text = $"{currentBrightness}%";
+                }
+                else if (groupedLight is null || groupedLight.Dimming?.Brightness is null)
+                {
+                    controls.BrightnessText.Text = "N/A";
+                }
+            }
+            finally
+            {
+                controls.IsUpdating = false;
+            }
+
+            SetRoomControlsEnabled(controls);
+        }
+    }
+
+    private static void SetRoomControlsEnabled(RoomControlElements controls)
+    {
+        controls.PowerToggle.IsEnabled =
+            !controls.IsOperationActive && controls.GroupedLightId is not null && controls.GroupedLight?.State is not null;
+        controls.BrightnessSlider.IsEnabled =
+            !controls.IsOperationActive &&
+            controls.GroupedLightId is not null &&
+            controls.GroupedLight?.Dimming?.Brightness is not null;
+    }
+
     private void SetHomePowerToggleState(bool isOn, bool isEnabled)
     {
         _isUpdatingHomePowerToggle = true;
@@ -778,33 +901,29 @@ public sealed partial class MainPage : Page
         _isUpdatingHomePowerToggle = false;
     }
 
-    private async Task RefreshHomePowerStateAsync(HueBridgeClient bridgeClient)
+    private async Task RefreshGroupedLightControlsAsync(HueBridgeClient bridgeClient)
     {
-        if (_homeGroupedLightId is null)
-        {
-            return;
-        }
-
         try
         {
-            var groupedLight = await bridgeClient.GetGroupedLightAsync(_homeGroupedLightId);
-            SetHomePowerToggleState(groupedLight.State?.IsOn ?? false, groupedLight.State is not null);
+            var groupedLights = await bridgeClient.GetGroupedLightsAsync();
+            UpdateHomePowerToggle(groupedLights);
+            UpdateRoomControls(groupedLights);
         }
         catch (HttpRequestException exception)
         {
-            StatusTextBlock.Text += $" The home switch state could not be refreshed: {exception.Message}";
+            StatusTextBlock.Text += $" Room and home group state could not be refreshed: {exception.Message}";
         }
         catch (TaskCanceledException)
         {
-            StatusTextBlock.Text += " The home switch state could not be refreshed because the request timed out.";
+            StatusTextBlock.Text += " Room and home group state could not be refreshed because the request timed out.";
         }
         catch (JsonException exception)
         {
-            StatusTextBlock.Text += $" The home switch response was invalid: {exception.Message}";
+            StatusTextBlock.Text += $" Room and home group data was invalid: {exception.Message}";
         }
         catch (InvalidDataException exception)
         {
-            StatusTextBlock.Text += $" The home switch response was invalid: {exception.Message}";
+            StatusTextBlock.Text += $" Room and home group data was invalid: {exception.Message}";
         }
     }
 
@@ -997,6 +1116,7 @@ public sealed partial class MainPage : Page
             try
             {
                 await RefreshLampControlAsync(bridgeClient, state.LightId);
+                await RefreshGroupedLightControlsAsync(bridgeClient);
             }
             finally
             {
@@ -1395,7 +1515,7 @@ public sealed partial class MainPage : Page
             try
             {
                 await RefreshLampControlAsync(bridgeClient, state.LightId);
-                await RefreshHomePowerStateAsync(bridgeClient);
+                await RefreshGroupedLightControlsAsync(bridgeClient);
             }
             finally
             {
@@ -1459,6 +1579,138 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private async void RoomPowerToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleSwitch { Tag: RoomControlElements controls } ||
+            controls.IsUpdating ||
+            controls.IsOperationActive)
+        {
+            return;
+        }
+
+        var bridgeClient = _bridgeClient;
+        var groupedLightId = controls.GroupedLightId;
+        if (bridgeClient is null || groupedLightId is null)
+        {
+            StatusTextBlock.Text = bridgeClient is null
+                ? "Connect to the bridge before changing room lights."
+                : "The bridge does not provide a grouped light for this room.";
+            controls.IsUpdating = true;
+            controls.PowerToggle.IsOn = controls.GroupedLight?.State?.IsOn ?? false;
+            controls.IsUpdating = false;
+            SetRoomControlsEnabled(controls);
+            return;
+        }
+
+        var requestedIsOn = controls.PowerToggle.IsOn;
+        BeginBridgeMutation();
+        SetRoomOperationActive(controls, true);
+        try
+        {
+            await bridgeClient.SetGroupedLightStateAsync(groupedLightId, requestedIsOn);
+            StatusTextBlock.Text = requestedIsOn
+                ? "Turned on the room lighting group."
+                : "Turned off the room lighting group.";
+        }
+        catch (HttpRequestException exception)
+        {
+            StatusTextBlock.Text = $"Could not update room lights: {exception.Message}";
+        }
+        catch (TaskCanceledException)
+        {
+            StatusTextBlock.Text = "Updating room lights timed out.";
+        }
+        finally
+        {
+            try
+            {
+                await RefreshHomeControlsAsync(bridgeClient);
+            }
+            finally
+            {
+                SetRoomOperationActive(controls, false);
+                EndBridgeMutation();
+            }
+        }
+    }
+
+    private void RoomBrightnessSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (sender is Slider { Tag: RoomControlElements controls } && !controls.IsUpdating)
+        {
+            controls.BrightnessText.Text = $"{Math.Round(e.NewValue):0}%";
+        }
+    }
+
+    private async void RoomBrightnessSlider_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (sender is Slider { Tag: RoomControlElements controls })
+        {
+            await SaveRoomBrightnessAsync(controls);
+        }
+    }
+
+    private async void RoomBrightnessSlider_KeyUp(object sender, KeyRoutedEventArgs e)
+    {
+        if (sender is Slider { Tag: RoomControlElements controls })
+        {
+            await SaveRoomBrightnessAsync(controls);
+        }
+    }
+
+    private async Task SaveRoomBrightnessAsync(RoomControlElements controls)
+    {
+        if (controls.IsOperationActive)
+        {
+            return;
+        }
+
+        var bridgeClient = _bridgeClient;
+        var groupedLightId = controls.GroupedLightId;
+        if (bridgeClient is null || groupedLightId is null)
+        {
+            StatusTextBlock.Text = bridgeClient is null
+                ? "Connect to the bridge before changing room brightness."
+                : "The bridge does not provide a grouped light for this room.";
+            return;
+        }
+
+        var requestedBrightness = Math.Clamp((int)Math.Round(controls.BrightnessSlider.Value), 1, 100);
+        BeginBridgeMutation();
+        SetRoomOperationActive(controls, true);
+        try
+        {
+            await bridgeClient.SetGroupedLightBrightnessAsync(groupedLightId, requestedBrightness);
+            StatusTextBlock.Text = $"Room brightness set to {requestedBrightness}%.";
+        }
+        catch (HttpRequestException exception)
+        {
+            StatusTextBlock.Text = $"Could not set room brightness: {exception.Message}";
+        }
+        catch (TaskCanceledException)
+        {
+            StatusTextBlock.Text = "The room brightness update timed out.";
+        }
+        finally
+        {
+            try
+            {
+                await RefreshHomeControlsAsync(bridgeClient);
+            }
+            finally
+            {
+                SetRoomOperationActive(controls, false);
+                EndBridgeMutation();
+            }
+        }
+    }
+
+    private static void SetRoomOperationActive(RoomControlElements controls, bool isActive)
+    {
+        controls.IsOperationActive = isActive;
+        SetRoomControlsEnabled(controls);
+    }
+
     private async Task RefreshHomeControlsAsync(HueBridgeClient bridgeClient)
     {
         try
@@ -1483,7 +1735,7 @@ public sealed partial class MainPage : Page
             StatusTextBlock.Text += $" Current light data was invalid: {exception.Message}";
         }
 
-        await RefreshHomePowerStateAsync(bridgeClient);
+        await RefreshGroupedLightControlsAsync(bridgeClient);
     }
 
     private sealed class HueBridgeClient : IDisposable
@@ -1623,6 +1875,14 @@ public sealed partial class MainPage : Page
             response.EnsureSuccessStatusCode();
         }
 
+        public async Task SetGroupedLightBrightnessAsync(string groupedLightId, int brightness)
+        {
+            using var response = await _httpClient.PutAsJsonAsync(
+                $"clip/v2/resource/grouped_light/{Uri.EscapeDataString(groupedLightId)}",
+                new { dimming = new { brightness } });
+            response.EnsureSuccessStatusCode();
+        }
+
         public async Task SetLampBrightnessAsync(string lightId, int brightness)
         {
             using var response = await _httpClient.PutAsJsonAsync(
@@ -1757,6 +2017,9 @@ public sealed partial class MainPage : Page
 
         [JsonPropertyName("on")]
         public OnState? State { get; set; }
+
+        [JsonPropertyName("dimming")]
+        public DimmingState? Dimming { get; set; }
     }
 
     private sealed class SceneMetadata
@@ -1897,6 +2160,23 @@ public sealed partial class MainPage : Page
         Slider BrightnessSlider,
         TextBlock ReachabilityText,
         Button? ColorButton);
+
+    private sealed class RoomControlElements(
+        string roomId,
+        string? groupedLightId,
+        ToggleSwitch powerToggle,
+        Slider brightnessSlider,
+        TextBlock brightnessText)
+    {
+        public string RoomId { get; } = roomId;
+        public string? GroupedLightId { get; set; } = groupedLightId;
+        public ToggleSwitch PowerToggle { get; } = powerToggle;
+        public Slider BrightnessSlider { get; } = brightnessSlider;
+        public TextBlock BrightnessText { get; } = brightnessText;
+        public GroupedLightResource? GroupedLight { get; set; }
+        public bool IsUpdating { get; set; }
+        public bool IsOperationActive { get; set; }
+    }
 
     private sealed record SceneButtonState(string SceneId, string Name);
 

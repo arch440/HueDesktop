@@ -7,6 +7,7 @@ Hue Desktop is an unpackaged WinUI 3 application for controlling Philips Hue lig
 - Connect directly to a Hue Bridge by IPv4 address and Hue application key.
 - Automatically try a saved connection at launch.
 - Discover and display rooms, room scenes, lamps, dimming support, and lamp reachability.
+- Turn each room's grouped lights on or off and adjust its group brightness from the room header.
 - Turn a lamp on or off and adjust brightness from 1% to 100%.
 - Control all lights in the Hue Bridge's shared **Whole home** grouped-light state.
 - Choose RGB color for full-color lamps.
@@ -26,11 +27,11 @@ Hue Desktop is an unpackaged WinUI 3 application for controlling Philips Hue lig
 2. The app opens an HTTPS connection to `https://<bridge-ip>/clip/v2/resource`.
 3. It reads room, light, scene, grouped-light, and Zigbee connectivity resources.
 4. Room cards are built by matching room children and light owners to the returned resources.
-5. Lamp and home-power controls send updates directly to the bridge.
+5. Lamp, room-group, and home-power controls send updates directly to the bridge.
 6. After changes, the app reads the affected resource again so its displayed state comes from the bridge.
 7. While the window is open, the app polls bridge state every 10 seconds. Polling stops while hidden in the system tray and resumes when the window is restored.
 
-The room cards organize lamps but do not make the lamps act as one group. Use **Whole home** to control the bridge's shared `bridge_home` grouped light.
+Room headers control each room's shared `grouped_light` resource. The room on/off state is aggregated by the bridge (on when any light in the group is on), and the room brightness is the bridge-reported average of lights that are on. Use **Whole home** to control the bridge's shared `bridge_home` grouped light.
 
 ### Light controls
 
@@ -39,6 +40,7 @@ The room cards organize lamps but do not make the lamps act as one group. Use **
 - **RGB color:** converts the selected RGB value to Hue CIE xy coordinates.
 - **Color temperature:** converts Kelvin to mirek and limits the slider to the mirek range reported by the lamp.
 - **Scenes:** activates a scene for its associated room and refreshes lamp state afterward.
+- **Room controls:** update the room's grouped-light resource directly; the app refreshes lamp and group state from the bridge after each change.
 - **Reachability:** lamps with a connectivity status other than `connected` are labeled **Not reachable**, and their controls are disabled.
 
 When the Zigbee connectivity endpoint returns HTTP 503, the app continues running and shows a reachability warning instead of disabling the connection. Other request and JSON errors are reported in the status area.
@@ -124,6 +126,8 @@ It sends updates to:
 - Lamp RGB color: `PUT /clip/v2/resource/light/{id}` with `{"color":{"xy":{"x":...,"y":...}}}`
 - Lamp color temperature: `PUT /clip/v2/resource/light/{id}` with `{"color_temperature":{"mirek":250}}`
 - Whole-home power: `PUT /clip/v2/resource/grouped_light/{id}` with `{"on":{"on":true}}` or `{"on":{"on":false}}`
+- Room-group power: `PUT /clip/v2/resource/grouped_light/{id}` with `{"on":{"on":true}}` or `{"on":{"on":false}}`
+- Room-group brightness: `PUT /clip/v2/resource/grouped_light/{id}` with `{"dimming":{"brightness":50}}`
 - Scene recall: `PUT /clip/v2/resource/scene/{id}` with `{"recall":{"action":"active"}}`
 
 Request timeouts are 15 seconds. The app disables refreshes during active mutations to avoid overwriting a just-issued control action.
